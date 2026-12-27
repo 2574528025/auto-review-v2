@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Build outputs
+dist/
+build/
+*.zip
+
+# Runtime outputs of the skill (may contain source code under review)
+runs/
+parallel-runs/
+e2e-output/
+
+# Local secrets / local overrides — never commit API keys
+*.local.json
+secrets.json
+.env
+.env.*
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log

@@ -1,0 +1,21 @@
+{
+  "tasks": [
+    {
+      "id": "security-review",
+      "seat": "model-a",
+      "prompt": "请从安全角度审查以下代码，找出注入与路径穿越风险并给出最小修复：\nimport os\ndef run(cmd):\n    os.system(cmd)\n"
+    },
+    {
+      "id": "correctness-review",
+      "seat": "model-b",
+      "prompt_file": "examples/vulnerable_target.py"
+    },
+    {
+      "id": "style-review",
+      "model": "<在已配置席位中填一个 model 字段即可复用其接口，或直接写 base_url>",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "prompt": "请检查这段代码的可读性与命名，只列最重要的 3 条建议。"
+    }
+  ]
+}
