@@ -27,7 +27,7 @@ VOTE_LINE = re.compile(
     r"^\*{0,2}[ \t]*[-*]?[ \t]*\*{0,2}\[?(M\d+)\]?\*{0,2}[ \t]*[|｜][ \t]*\*{0,2}"
     r"存在[ \t]*\*{0,2}[ \t]*[:：][ \t]*([^|｜\n]+)[|｜][ \t]*\*{0,2}"
     r"可行[ \t]*\*{0,2}[ \t]*[:：][ \t]*([^|｜\n]+)[|｜][ \t]*\*{0,2}"
-    r"理由[ \t]*\*{0,2}[ \t]*[:：][ \t]*(.+?)[ \t]*\*{0,2}$",
+    r"(?:理由[ \t]*\*{0,2}[ \t]*[:：][ \t]*)?(.+?)[ \t]*\*{0,2}$",
     re.M,
 )
 STAGE3_HEAD = re.compile(r"^\*{0,2}#{2,4}[ \t]*\*{0,2}\[?(M\d+)\]?\*{0,2}[ \t]*(?:[:：\-—][ \t]*)?([^\n]*)$", re.M)
@@ -153,14 +153,14 @@ def audit_coverage(all_findings: list[dict], items_text: str, items: list[dict],
     # 1) 显式映射：只认「对应原始发现：A01, B02」字段行里属于本轮席位前缀的 uid，避免正文变量名被误算已交代
     explicit_uids = set()
     for m in re.finditer(r"对应原始发现[ \t]*[:：][ \t]*([^\n]+)", items_text):
-        for tok in re.findall(r"\b([A-Z]{1,2})(\d{2})\b", m.group(1).upper()):
+        for tok in re.findall(r"\b([A-Z]{1,2})(\d{2,})\b", m.group(1).upper()):
             if valid_prefixes is None or tok[0] in valid_prefixes:
                 explicit_uids.add(tok[0] + tok[1])
     # 2) allow_file（主模型对无法并入项写的不并入说明）中出现的 uid 也算已交代，但要求附理由
     waived = {}
     if allow_file and Path(allow_file).is_file():
         for line in Path(allow_file).read_text(encoding="utf-8").splitlines():
-            m = re.match(r"^[ \t]*[-*]?[ \t]*([A-Z]{1,2}\d{2})[ \t]*[:：|｜][ \t]*(.+)$", line)
+            m = re.match(r"^[ \t]*[-*]?[ \t]*([A-Z]{1,2}\d{2,})[ \t]*[:：|｜][ \t]*(.+)$", line)
             if m and len(m.group(2).strip()) >= 4 and (valid_prefixes is None or m.group(1)[0].upper() in valid_prefixes):
                 waived[m.group(1).upper()] = m.group(2).strip()
 
@@ -287,19 +287,207 @@ JURY_RULES = """## 你的任务（第二阶段：审查修改意见本身，不�
 票决列表之后，如有必要可另起 `## 补充说明` 写两三句整体意见（可选，没有就不写）。"""
 
 
+JURY_SYS = ("你是独立的复审裁决员，复核别人提出的修改意见。只依据给定原始材料判断问题是否存在、"
+            "修复方案是否可行，严格按要求的「## 复审票决」格式逐行输出，不自行新增编号。")
+DELIB_SYS = ("你是用大白话给非技术负责人解释问题的资深工程师。严格按四个小项逐条输出，"
+             "直白具体、给可落地改法，不说套话，不遗漏编号。")
+
+REF_RE = re.compile(r"([A-Za-z0-9_./\\\-]+\.[A-Za-z0-9]{1,10})\s*[:：#]\s*(?:第\s*)?(\d{1,6})")
+
+
+def parse_source_index(src_text: str) -> tuple[dict, dict]:
+    """解析带行号材料，返回 (by_path: {path: {lineno: 内容文本}}, alias_to_path: {小写路径/文件名: 规范路径})。
+    兼容三种行格式：`### 文件：path` 头下的 `123 | code`、`path:123 | code` 行内路径、`123→code` 单文件编号。"""
+    by_path: dict[str, dict[int, str]] = {}
+    alias_to_path: dict[str, str] = {}
+    cur_file = "source.md"
+    for raw in src_text.splitlines():
+        mh = re.match(r"^###\s*文件[:：]\s*([^\s（(]+)", raw)
+        if mh:
+            cur_file = mh.group(1).replace("\\", "/")
+            alias_to_path[cur_file.lower()] = cur_file
+            alias_to_path.setdefault(cur_file.rsplit("/", 1)[-1].lower(), cur_file)
+            by_path.setdefault(cur_file, {})
+            continue
+        m = re.match(r"^([A-Za-z0-9_./\\\-]+):(\d+)(?:\s*\|\s)(.*)$", raw)
+        if m:
+            p, ln, content = m.group(1).replace("\\", "/"), int(m.group(2)), m.group(3)
+        else:
+            m2 = re.match(r"^(\d+)\s*(?:\||→)\s?(.*)$", raw)
+            if not m2:
+                continue
+            p, ln, content = cur_file, int(m2.group(1)), m2.group(2)
+        by_path.setdefault(p, {})[ln] = content
+        alias_to_path[p.lower()] = p
+        base = p.rsplit("/", 1)[-1].lower()
+        alias_to_path.setdefault(base, p)
+    return by_path, alias_to_path
+
+
+def select_source_context(src_text: str, item_bodies: list[str], context_chars: int, window: int = 25) -> str:
+    """按议题中引用的「文件:行号」抽取 ±window 行窗口，累计不超过 context_chars。
+    安全方向：抽不到的证据不硬凑，提示模型证据不足时投「存疑」（存疑永不自动放行）。"""
+    if context_chars <= 0:
+        return src_text.strip()
+    by_path, alias_to_path = parse_source_index(src_text)
+    intervals: list[tuple[str, int, int]] = []
+    for body in item_bodies:
+        targets = []
+        for m in REF_RE.finditer(body):
+            ref_path, ln = m.group(1).replace("\\", "/").lower(), int(m.group(2))
+            canon = alias_to_path.get(ref_path) or alias_to_path.get(ref_path.rsplit("/", 1)[-1])
+            if canon:
+                targets.append((canon, ln))
+        if not targets and "source.md" in by_path:
+            # 旧单文件行号格式（1→...）：匹配「12行」「:12」「:12-15」里的数字
+            for m in re.finditer(r"(?:[:：第]\s*)(\d{1,5})(?:\s*(?:行|[-~—]\d+))?", body):
+                targets.append(("source.md", int(m.group(1))))
+        for p, ln in targets:
+            if ln in by_path.get(p, {}):
+                intervals.append((p, max(1, ln - window), ln + window))
+
+    # 合并同文件重叠区间并保持首次出现顺序
+    merged: list[tuple[str, int, int]] = []
+    for p, a, b in intervals:
+        hit = None
+        for i, (mp, ma, mb) in enumerate(merged):
+            if mp == p and not (b < ma or a > mb):
+                hit = i
+                merged[i] = (p, min(ma, a), max(mb, b))
+                break
+        if hit is None:
+            merged.append((p, a, b))
+
+    out_blocks = []
+    used = 0
+    budget_note = False
+    for p, a, b in merged:
+        lines = [f"{p}:{ln} | {by_path[p][ln]}" for ln in range(a, b + 1) if ln in by_path.get(p, {})]
+        if not lines:
+            continue
+        block = f"### 相关代码：{p}（行 {a}-{b}）\n" + "\n".join(lines) + "\n"
+        if used + len(block) > context_chars:
+            remain = context_chars - used
+            if remain > 500:
+                out_blocks.append(block[:remain])
+                used += remain
+            budget_note = True
+            break
+        out_blocks.append(block)
+        used += len(block)
+
+    if not out_blocks:
+        # 议题没写清行号时，给材料开头的少量代码作为上下文兜底（仍受预算约束）
+        head = src_text.strip()[:max(2000, context_chars // 2)]
+        out_blocks.append(head)
+
+    note = ("（以下为按议题定位抽取的相关代码窗口，非全项目全文。若某议题判断所需的上下文不在窗口内，"
+            "投票时请投 `存在:存疑` / `可行:需调整`，写解释时请注明证据不足需确认，严禁在证据不足时当成已证实放行。）")
+    if budget_note:
+        note += "（部分窗口因 context_chars 预算未全部展开。）"
+    return note + "\n\n" + "\n\n".join(out_blocks)
+
+
+def _write_batch_bundle(out_dir: Path, kind: str, batch_ids: list[str], prompts: dict[str, str],
+                        all_seats: list[str], self_seat: str, api_seats: list[str],
+                        item_ids_all: list[str], batch_max_tokens: int, sys_prompt: str,
+                        extra_manifest: dict | None = None) -> dict:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    self_dir = out_dir / "self_batches"
+    self_dir.mkdir(parents=True, exist_ok=True)
+    prompt_files = {}
+    for bid in batch_ids:
+        fp = out_dir / f"{bid}.prompt.md"
+        fp.write_text(prompts[bid], encoding="utf-8")
+        prompt_files[bid] = str(fp.resolve())
+
+    task_items = []
+    for bid in batch_ids:
+        for seat in api_seats:
+            task_items.append({
+                "id": f"{bid}__{seat}",
+                "seat": seat,
+                "prompt_file": prompt_files[bid],
+                "max_tokens": batch_max_tokens,
+                "system_prompt": sys_prompt,
+            })
+    tasks_path = out_dir / "tasks.json"
+    tasks_path.write_text(json.dumps({"tasks": task_items}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    manifest = {
+        "kind": kind,
+        "batch_prefix": batch_ids[0][:1] if batch_ids else "B",
+        "batch_ids": batch_ids,
+        "seats": all_seats,
+        "self_seat": self_seat,
+        "api_seats": api_seats,
+        "self_dir": str(self_dir.resolve()),
+        "batch_prompt_files": prompt_files,
+        "tasks_json": str(tasks_path.resolve()),
+        "item_ids_all": item_ids_all,
+    }
+    if extra_manifest:
+        manifest.update(extra_manifest)
+    (out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return manifest
+
+
 def cmd_build_jury_prompt(args) -> int:
     src = Path(args.source).read_text(encoding="utf-8")
     items = json.loads(Path(args.items).read_text(encoding="utf-8"))
-    body = "\n\n".join(it["body"] for it in items)
-    text = (
-        "你是一名独立代码/方案复审员，现在要对「其他模型提出的修改意见」做复核票决。只依据给定原始材料判断，不臆造材料里没有的事实。\n\n"
-        + "## 原始材料（带定位信息，判断依据以此为准）\n\n" + src.strip() + "\n\n"
-        + f"## 待复审的修改意见清单（共 {len(items)} 条）\n\n" + body + "\n\n"
-        + JURY_RULES + "\n"
+    batch_size = int(getattr(args, "batch_size", 0) or 0)
+    context_chars = args.context_chars if getattr(args, "context_chars", None) is not None else (60000 if batch_size > 0 else 0)
+
+    if batch_size <= 0:
+        if not args.out:
+            print("错误：非分批模式必须提供 --out", file=sys.stderr)
+            return 1
+        body = "\n\n".join(it["body"] for it in items)
+        ctx_label = "## 原始材料相关片段（带定位信息，判断依据以此为准）" if context_chars > 0 else "## 原始材料（带定位信息，判断依据以此为准）"
+        text = (
+            "你是一名独立代码/方案复审员，现在要对「其他模型提出的修改意见」做复核票决。只依据给定原始材料判断，不臆造材料里没有的事实。\n\n"
+            + ctx_label + "\n\n" + select_source_context(src, [it["body"] for it in items], context_chars) + "\n\n"
+            + f"## 待复审的修改意见清单（共 {len(items)} 条）\n\n" + body + "\n\n"
+            + JURY_RULES + "\n"
+        )
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(text, encoding="utf-8")
+        print(json.dumps({"jury_prompt": args.out, "chars": len(text), "context_chars": context_chars}, ensure_ascii=False))
+        return 0
+
+    batch_dir = Path(args.batch_dir) if args.batch_dir else (
+        Path(args.out).parent / "jury-batches" if args.out else Path(args.items).resolve().parent / "jury-batches")
+    api_seats = [s.strip() for s in args.api_seats.split(",") if s.strip()]
+    all_seats = list(dict.fromkeys([args.self_seat] + api_seats))
+    batch_ids, prompts, batch_item_map = [], {}, {}
+    for start in range(0, len(items), batch_size):
+        group = items[start:start + batch_size]
+        bid = f"B{len(batch_ids) + 1:03d}"
+        batch_ids.append(bid)
+        batch_item_map[bid] = [it["id"] for it in group]
+        body = "\n\n".join(it["body"] for it in group)
+        ctx = select_source_context(src, [it["body"] for it in group], context_chars)
+        prompts[bid] = (
+            "你是一名独立代码/方案复审员，现在要对「其他模型提出的修改意见」做复核票决。只依据给定原始材料判断，不臆造事实。\n"
+            f"本批次是第 {len(batch_ids)} 批（只评审下面列出的 {len(group)} 个编号，不要写清单之外的编号）。\n\n"
+            + "## 原始材料相关片段（判断依据以此为准）\n\n" + ctx + "\n\n"
+            + f"## 本批待复审的修改意见清单（共 {len(group)} 条）\n\n" + body + "\n\n"
+            + JURY_RULES + "\n"
+        )
+    manifest = _write_batch_bundle(
+        batch_dir, "jury", batch_ids, prompts, all_seats, args.self_seat, api_seats,
+        [it["id"] for it in items], int(args.batch_max_tokens), JURY_SYS,
+        {"batch_item_ids": batch_item_map, "context_chars": context_chars},
     )
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text(text, encoding="utf-8")
-    print(json.dumps({"jury_prompt": args.out, "chars": len(text)}, ensure_ascii=False))
+    if args.out:
+        Path(args.out).write_text(
+            "# 分批复审说明\n\n复审已拆分为以下批次任务包，主模型读取对应 prompt 文件逐批独立写票决到 `self_batches/<批次>.md`：\n\n"
+            + "\n".join(f"- `{bid}`：`{fp}`" for bid, fp in manifest["batch_prompt_files"].items()) + "\n",
+            encoding="utf-8")
+    print(json.dumps({"batch_mode": True, "batch_dir": str(batch_dir), "batches": len(batch_ids),
+                      "batch_ids": batch_ids, "manifest": str((batch_dir / 'manifest.json').resolve()),
+                      "tasks_json": manifest["tasks_json"], "self_dir": manifest["self_dir"],
+                      "context_chars": context_chars}, ensure_ascii=False))
     return 0
 
 
@@ -512,24 +700,97 @@ DELIB_RULES = """## 你的任务（第三轮：对未放行项给出直白意见
 不要遗漏输入中给出的任何未放行编号，不要新增编号。"""
 
 
+def _parse_pack_items(pack_text: str) -> tuple[str, list[dict]]:
+    """从 unapproved-pack.md 拆出（禁止回退头部，未放行议题列表）。禁止回退头部必须嵌入每个分批。"""
+    parts = re.split(r"\n---\n", pack_text)
+    guard_header = parts[0].strip() if parts else ""
+    items, seen = [], set()
+    for seg in parts[1:]:
+        m = ITEM_HEAD.search(seg)
+        if not m:
+            continue
+        iid = m.group(1).upper()
+        if iid in seen:
+            continue
+        seen.add(iid)
+        body = seg[m.start():].strip()
+        items.append({"id": iid, "body": body})
+    return guard_header, items
+
+
 def cmd_build_delib_prompt(args) -> int:
     src = Path(args.source).read_text(encoding="utf-8")
     pack = Path(args.pack).read_text(encoding="utf-8")
-    if args.current_source and Path(args.current_source).is_file():
-        cur = Path(args.current_source).read_text(encoding="utf-8")
-        material = (
-            "## 当前代码状态（已合入放行修改后的真实代码，判断与改法一律以此为准）\n\n" + cur.strip() + "\n\n"
-            + "## 原始审查材料（仅供追溯未放行议题当初的行号与证据，不要照抄旧代码作为替换代码）\n\n" + src.strip() + "\n\n"
+    has_cur = bool(args.current_source and Path(args.current_source).is_file())
+    cur = Path(args.current_source).read_text(encoding="utf-8") if has_cur else ""
+    batch_size = int(getattr(args, "batch_size", 0) or 0)
+    context_chars = args.context_chars if getattr(args, "context_chars", None) is not None else (60000 if batch_size > 0 else 0)
+
+    if batch_size <= 0:
+        if not args.out:
+            print("错误：非分批模式必须提供 --out", file=sys.stderr)
+            return 1
+        if has_cur and context_chars > 0:
+            # 局部窗口模式只取当前代码窗口，避免新旧两份全文叠加膨胀和诱导回退
+            _g, pk_items = _parse_pack_items(pack)
+            bodies = [x["body"] for x in pk_items] or [pack]
+            material = (
+                "## 当前代码状态相关片段（已合入放行修改后的真实代码，判断与改法一律以此为准）\n\n"
+                + select_source_context(cur, bodies, context_chars, window=30) + "\n\n"
+            )
+        elif has_cur:
+            material = (
+                "## 当前代码状态（已合入放行修改后的真实代码，判断与改法一律以此为准）\n\n" + cur.strip() + "\n\n"
+                + "## 原始审查材料（仅供追溯未放行议题当初的行号与证据，不要照抄旧代码作为替换代码）\n\n" + src.strip() + "\n\n"
+            )
+        else:
+            material = "## 原始材料（判断依据以此为准）\n\n" + src.strip() + "\n\n"
+        text = (
+            "你是一名独立审查员，现在用大白话帮你老板拍板有争议的修改意见。只依据给定材料，不臆造事实。\n\n"
+            + material + pack.strip() + "\n\n" + DELIB_RULES + "\n"
         )
-    else:
-        material = "## 原始材料（判断依据以此为准）\n\n" + src.strip() + "\n\n"
-    text = (
-        "你是一名独立审查员，现在用大白话帮你老板拍板有争议的修改意见。只依据给定材料，不臆造事实。\n\n"
-        + material + pack.strip() + "\n\n" + DELIB_RULES + "\n"
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(text, encoding="utf-8")
+        print(json.dumps({"delib_prompt": args.out, "chars": len(text), "context_chars": context_chars}, ensure_ascii=False))
+        return 0
+
+    guard_header, pk_items = _parse_pack_items(pack)
+    batch_dir = Path(args.batch_dir) if args.batch_dir else (
+        Path(args.out).parent / "delib-batches" if args.out else Path(args.pack).resolve().parent / "delib-batches")
+    api_seats = [s.strip() for s in args.api_seats.split(",") if s.strip()]
+    all_seats = list(dict.fromkeys([args.self_seat] + api_seats))
+    base_src = cur if has_cur else src
+    batch_ids, prompts, batch_item_map = [], {}, {}
+    for start in range(0, len(pk_items), batch_size):
+        group = pk_items[start:start + batch_size]
+        bid = f"D{len(batch_ids) + 1:03d}"
+        batch_ids.append(bid)
+        batch_item_map[bid] = [it["id"] for it in group]
+        ctx = select_source_context(base_src, [it["body"] for it in group], context_chars, window=30)
+        prompts[bid] = (
+            "你是一名独立审查员，现在用大白话帮你老板拍板有争议的修改意见。只依据给定材料，不臆造事实。\n"
+            f"本批次是第 {len(batch_ids)} 批（只输出下面列出的 {len(group)} 个编号的直白判断，不要写清单之外的编号）。\n\n"
+            + guard_header + "\n\n"
+            + ("## 当前代码状态相关片段（已合入放行修改后的真实代码，判断与改法一律以此为准）\n\n"
+               if has_cur else "## 原始材料相关片段（判断依据以此为准）\n\n")
+            + ctx + "\n\n"
+            + "## 本批未放行修改意见\n\n" + "\n\n---\n\n".join(it["body"] for it in group) + "\n\n"
+            + DELIB_RULES + "\n"
+        )
+    manifest = _write_batch_bundle(
+        batch_dir, "delib", batch_ids, prompts, all_seats, args.self_seat, api_seats,
+        [it["id"] for it in pk_items], int(args.batch_max_tokens), DELIB_SYS,
+        {"batch_item_ids": batch_item_map, "context_chars": context_chars, "uses_current_source": has_cur},
     )
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text(text, encoding="utf-8")
-    print(json.dumps({"delib_prompt": args.out, "chars": len(text)}, ensure_ascii=False))
+    if args.out:
+        Path(args.out).write_text(
+            "# 分批直白重审说明\n\n主模型读取对应批次 prompt 文件，逐批独立把四要素意见写入 `self_batches/<批次>.md`：\n\n"
+            + "\n".join(f"- `{bid}`：`{fp}`" for bid, fp in manifest["batch_prompt_files"].items()) + "\n",
+            encoding="utf-8")
+    print(json.dumps({"batch_mode": True, "batch_dir": str(batch_dir), "batches": len(batch_ids),
+                      "batch_ids": batch_ids, "manifest": str((batch_dir / 'manifest.json').resolve()),
+                      "tasks_json": manifest["tasks_json"], "self_dir": manifest["self_dir"],
+                      "context_chars": context_chars}, ensure_ascii=False))
     return 0
 
 
@@ -758,7 +1019,13 @@ def main() -> int:
     p = sub.add_parser("build-jury-prompt")
     p.add_argument("--source", required=True)
     p.add_argument("--items", required=True)
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", default="", help="单批模式输出 prompt 路径；分批模式下可选写一份批次索引 md")
+    p.add_argument("--batch-size", type=int, default=0, help=">0 时按该议题数拆成多批，生成批次 prompt、tasks.json 和 manifest.json")
+    p.add_argument("--context-chars", type=int, default=None, help="每个 prompt 中相关代码窗口的最大字符预算（0 为全文；分批模式默认 60000）")
+    p.add_argument("--batch-dir", default="", help="分批模式输出目录（默认取 --out 或 items 同级下的 jury-batches）")
+    p.add_argument("--api-seats", default="model-a,model-b", help="分批 tasks.json 里的外部 API 席位（主模型自审席不在 tasks 内，由主模型并行逐批写）")
+    p.add_argument("--self-seat", default="self", help="主模型自审席名称（写入 manifest 供 collect 核对）")
+    p.add_argument("--batch-max-tokens", type=int, default=6144, help="单批复审输出预算（默认 6144，兼顾推理模型 reasoning 消耗且避免长篇废话拖慢）")
     p.set_defaults(func=cmd_build_jury_prompt)
 
     p = sub.add_parser("tally-jury")
@@ -773,7 +1040,13 @@ def main() -> int:
     p.add_argument("--source", required=True, help="原始带行号材料（追溯当初行号用）")
     p.add_argument("--current-source", default="", help="执行完放行修改后的当前代码（带行号），强烈建议提供以防基于旧代码误改/回退放行项")
     p.add_argument("--pack", required=True)
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", default="", help="单批模式输出 prompt 路径；分批模式下可选写索引 md")
+    p.add_argument("--batch-size", type=int, default=0, help=">0 时按未放行议题数拆成多批（每个分批都带禁止回退清单与当前代码相关片段）")
+    p.add_argument("--context-chars", type=int, default=None, help="每批代码窗口字符预算（0 为全文；分批模式默认 60000，且只取当前代码不叠旧代码全文）")
+    p.add_argument("--batch-dir", default="", help="分批模式输出目录（默认 delib-batches）")
+    p.add_argument("--api-seats", default="model-a,model-b")
+    p.add_argument("--self-seat", default="self")
+    p.add_argument("--batch-max-tokens", type=int, default=8192, help="单批直白重审输出预算（默认 8192）")
     p.set_defaults(func=cmd_build_delib_prompt)
 
     p = sub.add_parser("final-report")

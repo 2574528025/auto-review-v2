@@ -2,7 +2,15 @@
   "max_tokens": "max",
   "max_tokens_fallback": 32768,
   "max_tokens_cap": 65536,
-  "timeout_sec": 600,
+  "timeout_sec": 180,
+  "task_deadline_sec": 360,
+  "max_net_retries": 1,
+  "max_total_attempts": 4,
+  "max_concurrency": 6,
+  "heartbeat_sec": 15,
+  "shard_chars": 60000,
+  "jury_batch_size": 15,
+  "jury_context_chars": 60000,
   "temperature": 0.2,
   "system_prompt": "你是一名独立审查员，只依据给定材料做审查，不臆造材料里没有的事实。先给结论，再按严重级别列发现；每条发现必须给出材料中的定位（文件:行号或段落/原文引用）、触发条件、证据与最小修复建议。无法确认的写进「存疑」而不是断言。",
   "seats": [
@@ -18,7 +26,8 @@
       "base_url": "",
       "api_key_env": "",
       "max_tokens": "max",
-      "timeout_sec": 600
+      "timeout_sec": 180,
+      "task_deadline_sec": 360
     },
     {
       "seat": "model-b",
@@ -27,7 +36,8 @@
       "base_url": "",
       "api_key_env": "",
       "max_tokens": "max",
-      "timeout_sec": 600
+      "timeout_sec": 180,
+      "task_deadline_sec": 360
     }
   ]
 }

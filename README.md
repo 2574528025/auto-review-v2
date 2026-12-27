@@ -61,7 +61,10 @@ flowchart TD
 8. **全票才放行**：单议题必须 **3:0 全为 `存在:是` + `可行:是`**。任何“存疑 / 需调整 / 不可行 / 漏投 / 冲突票”都不自动改。
 9. **防回退修复（关键安全设计）**：第 3 阶段重审未放行项时，同时给模型看**已合入放行修改的最新代码**和**禁止回退清单**，防止外部模型基于旧代码建议删库、回退安全修复。
 10. **人工拍板防越权**：`record-decisions` 校验编号真实存在、拒绝含糊指令、拒绝改动非未放行项（除显式写“Mxx 不改”撤回放行项），越权直接拒绝落盘。
-11. **输出预算拉满且不怕报错**：`max_tokens: "max"` 自动取模型元数据上限与 `max_tokens_cap`（默认 65536）的较小值；接口若报参数超限、不支持 `temperature` 或要求用 `max_completion_tokens`，自动降额/换参重试并记录。
+11. **输出预算可管可控且不怕报错**：支持 `max_tokens: "max"`（取模型元数据上限与 `max_tokens_cap` 的较小值）或分片任务固定预算（如 8192）；接口若报参数超限、不支持 `temperature` 或要求用 `max_completion_tokens`，自动降额/换参重试并记录。
+12. **防卡死双超时与收敛重试（v1.1.0）**：`timeout_sec`（默认 180s）管单次 socket 空闲，`task_deadline_sec`（默认 360s，`--hard-timeout-sec` 可覆盖）管**单个任务含重试的总硬墙钟时间**；响应体分块读取并逐块检查截止时间，慢滴字节也拖不死；429/5xx 默认只重试 1 次、总尝试封顶 4 次、退避 sleep 受剩余预算约束。
+13. **大项目分片三审 + 分批票决/重审（v1.1.0）**：`scripts/shard.py` 按字符预算（FFD 装箱、大文件保留原行号带重叠切分）把超大仓库切成 `S001..` 分片并行审，再用 `collect` 汇总成标准三席结果，**完整复用合并覆盖审计、3:0 票决与全票放行流程**，不需要每个模块各跑一遍完整三审。
+14. **心跳、增量落盘与断点续跑（v1.1.0）**：stderr 实时打印 `[启动]`、`[完成 x/y]` 与周期 `[心跳]`（真实运行中数量 + 排队数）；每完成一单立刻原子写 `summary.json`；Ctrl-C 退出码 `130` 且已完成的进度不丢，加 `--resume` 只补失败或未跑的任务（材料哈希变了自动重跑）；`--max-concurrency`（默认 6）限制并发避免 429 风暴。
 
 ---
 
@@ -208,13 +211,35 @@ python $SKILL/scripts/jury.py record-decisions \
 
 ### 模式 B：通用多任务并行（不限于三席）
 
-任何能拆成独立子任务的工作（比如同时审 20 个模块、并行翻译、并行分析日志），写一份 `tasks.json` 一次全部拉起：
+任何能拆成独立子任务的工作（比如同时审 20 个模块、并行翻译、并行分析日志），写一份 `tasks.json` 一次拉起（默认并发上限 6）：
 
 ```bash
-python scripts/panel.py --tasks-json tasks.json --out-dir out/parallel
+python scripts/panel.py --tasks-json tasks.json --out-dir out/parallel --resume --max-concurrency 6
 ```
 
-任务里可指定已配置席位 `seat`、临时 `base_url` + `model` 直连、或 `self: true` 主模型自审任务。示例见 [examples/tasks-parallel.example.json](examples/tasks-parallel.example.json)。
+任务里可指定已配置席位 `seat`、临时 `base_url` + `model` 直连、或 `self: true` 主模型自审任务；单个任务可用 `"task_deadline_sec"` / `"timeout_sec"` / `"max_tokens"` 覆盖预算。示例见 [examples/tasks-parallel.example.json](examples/tasks-parallel.example.json)。
+
+### 超大型项目（>12 万字符或 >30 文件）：分片模式 A-分片
+
+```bash
+# 1. 切分片并生成 API 任务（S001..，自审 prompt 同名放在 out/shards/）
+python $SKILL/scripts/shard.py build --source-dir repo/src --out-dir out/shards --shard-chars 60000 --api-seats model-a,model-b
+
+# 2. 后台跑外部 API 席分片（可同时由主模型独立把各分片写进 out/shards/self_shards/Sxxx.md）
+python $SKILL/scripts/panel.py --tasks-json out/shards/tasks.json --out-dir out/s1-api --resume --max-concurrency 6
+
+# 3. 汇总各分片为标准三席结果（缺片/截断会写 partial 并 exit 3，绝不冒充满席）
+python $SKILL/scripts/shard.py collect --manifest out/shards/manifest.json --kind findings \
+  --api-results-dir out/s1-api --self-dir out/shards/self_shards --out-dir out/s1-collected
+
+# 4. 正常走 jury.py merge → 分批投票 → 只改放行项 → 分批重审 → final-report：
+python $SKILL/scripts/jury.py build-jury-prompt --source out/shards/source.md --items out/items.json \
+  --batch-size 15 --context-chars 60000 --batch-dir out/jury-batches --out out/jury-batches-index.md
+python $SKILL/scripts/jury.py build-delib-prompt --source out/shards/source.md --current-source current-source.md \
+  --pack out/jury/unapproved-pack.md --batch-size 12 --context-chars 60000 --batch-dir out/delib-batches --out out/delib-batches-index.md
+```
+
+> 分批票决与重审只抽取议题行号 ±25/±30 行的相关代码窗口（而非每次塞全仓库），并在 prompt 里要求证据不足投 `存疑`——`存疑` 永不自动放行。某分片或某批次超时失败时，**最多补跑 2 轮**（`--resume`），仍不齐就如实告知缺哪片/哪批，由你决定是否缩小范围继续，绝不无限重跑。
 
 ---
 
@@ -231,6 +256,9 @@ python scripts/panel.py --tasks-json tasks.json --out-dir out/parallel
 | `jury.py final-report` | `0` | 放行结果可信且所有未放行项的四要素意见齐全 |
 | `jury.py final-report` | `2` | 缺某席未放行意见，或 `safe_to_modify=false` 却存在放行项；补跑或如实声明，不要直接改 |
 | `jury.py record-decisions` | `1` | 拍板里点了不存在的编号或指令含糊，未落盘；修正措辞重发即可 |
+| `panel.py --tasks-json` | `2` | 部分任务超时或失败（`summary.json` 已完整记录），加 `--resume` 只补跑失败项 |
+| `panel.py`（任意模式） | `130` | 收到 Ctrl-C 中断退出，已完成结果已实时落盘，可直接 `--resume` 续跑 |
+| `shard.py collect` | `3` | 某席分片/批次未齐、票决漏编号或票/段不齐全（写 `partial`），下游自动拒绝放行 |
 
 ---
 
@@ -241,6 +269,9 @@ python scripts/panel.py --tasks-json tasks.json --out-dir out/parallel
 ```bash
 # 1. 离线故障注入测试（含本地模拟 HTTP 服务，验证并发重叠、截断拦截、防回退等）
 python tests/offline_tests.py
+
+# 1b. 大项目与防卡死专项测试（慢滴字节硬截止、重试收敛、并发上限、断点续跑、分片与分批闭环）
+python tests/large_project_tests.py
 
 # 2. 打包与上架规范预检（生成 dist/auto-review-v2.zip）
 python -m pip install pyyaml
@@ -255,8 +286,9 @@ auto-review-v2/                 # 仓库根目录
 │   ├── SKILL.md                # 技能主说明与三阶段编排纪律（frontmatter name: auto-review-v2）
 │   ├── config.json             # 默认席位与参数配置
 │   ├── scripts/
-│   │   ├── panel.py            # 统一并行调度引擎（标准库实现）
-│   │   └── jury.py             # 合并审计、票决、防回退重审与拍板闭环
+│   │   ├── panel.py            # 统一并行调度引擎（双超时硬预算/并发限流/心跳/断点续跑）
+│   │   ├── jury.py             # 合并审计、票决、分批窗口抽取、防回退重审与拍板闭环
+│   │   └── shard.py            # 超大项目分片构建（FFD 装箱）与三阶段分片汇总桥接
 │   └── references/
 │       └── configuration.md    # 模型接口与高级参数详细说明
 ├── assets/icon.png             # 512×512 图标

@@ -21,6 +21,9 @@ Asking three models to review the same code at once is easy; making their output
 - **Strict unanimous gating**: `tally-jury` requires all 3 seats to return valid, non-conflicting votes (`safe_to_modify=true`), and each item is auto-approved only if all 3 vote `存在:是` + `可行:是`. Anything else stays untouched.
 - **Anti-revert deliberation**: Stage 3 re-reviews unapproved items using `--current-source` (code *after* approved fixes) plus a do-not-revert list, so reviewers don't accidentally suggest rolling back a security fix.
 - **Human decision loop**: `record-decisions` validates IDs and unambiguous instructions before emitting `decisions.json`. No automatic infinite re-review loop.
+- **Anti-stall dual timeouts & bounded retries (v1.1.0)**: `timeout_sec` (default 180s, socket idle) plus `task_deadline_sec` (default 360s, hard wall-clock budget per task *including retries*, CLI `--hard-timeout-sec`). Response bodies are read in chunks with deadline checks, so a server trickling one byte at a time cannot hang a seat. Default 429/5xx retries drop to 1, total attempts cap at 4, and backoff sleeps are bounded by the remaining budget.
+- **Bounded concurrency, live heartbeat & crash-safe resume (v1.1.0)**: `--max-concurrency` (default 6) prevents thread storms / 429 cascades; stderr prints `[提交]`, `[完成 x/y]` and periodic `[心跳]` showing real running vs queued counts; `summary.json` is atomically updated after every finished task; Ctrl-C exits with code `130` without losing completed work, and `--resume` re-runs only failed/missing or hash-changed tasks.
+- **Native sharding for huge repos (v1.1.0)**: `scripts/shard.py` packs source files (FFD bin-packing, line-preserving overlapping chunks for huge single files) into shards `S001..`, generates parallel API tasks, and `collect` bridges results back into standard `<seat>.md` + `summary.json` inputs for `jury.py`. Incomplete shards/batches are marked `partial` (exit `3`) and **never** pass coverage, vote, or final-report gates. Jury voting and plain-language deliberation also support `--batch-size` with relevant-line context windows (`--context-chars`) instead of stuffing the entire repository into every prompt, and the SOP caps catch-up retries at 2 rounds.
 
 ## Install (manual from GitHub)
 
@@ -56,12 +59,15 @@ Full options (including importing CodeBuddy's `~/.codebuddy/models.json` via `--
 
 ## Parallel task fan-out (Mode B)
 
-Beyond code review, `panel.py --tasks-json tasks.json` fans out arbitrary independent tasks to multiple models concurrently (or mixes API tasks with in-session `self` tasks). See [examples/tasks-parallel.example.json](examples/tasks-parallel.example.json).
+Beyond code review, `panel.py --tasks-json tasks.json --resume --max-concurrency 6` fans out arbitrary independent tasks to multiple models concurrently (or mixes API tasks with in-session `self` tasks). See [examples/tasks-parallel.example.json](examples/tasks-parallel.example.json).
+
+For repos larger than ~120k characters or 30 files, use the sharded pipeline (`shard.py build` → `panel.py --tasks-json` in background + main model writing `self_shards/Sxxx.md` → `shard.py collect` → `jury.py merge` → batched `build-jury-prompt` / `build-delib-prompt` with `shard.py collect --kind votes` / `--kind delib`). Every batch uses a small `max_tokens` budget (8192 / 4096 / 8192) so a single slow generation cannot stall the run.
 
 ## Tests
 
 ```bash
 python tests/offline_tests.py
+python tests/large_project_tests.py
 python -m pip install pyyaml && python tests/preflight_check.py
 ```
 

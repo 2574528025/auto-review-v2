@@ -20,6 +20,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Run offline fault-injection tests (zero third-party deps)
         run: python tests/offline_tests.py
+      - name: Run large-project anti-hang and sharding tests
+        run: python tests/large_project_tests.py
       - name: Run packaging & frontmatter preflight
         if: matrix.os == 'ubuntu-latest'
         run: |
