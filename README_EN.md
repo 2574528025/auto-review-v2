@@ -37,6 +37,23 @@ Asking three models to review the same code at once is easy; making their output
 
 ## Configure external model seats
 
+### Recommended: Zero third-party API keys (use WorkBuddy's built-in models only)
+
+You do not need to buy or apply for external DeepSeek / Moonshot / Tencent API keys. With the chat window main model set to **Kimi-K3.2-Flash** (`kimi-k3.2-flash`), the `self` seat runs in-session (0 external API), and the two external seats import directly from WorkBuddy's officially connected models via `~/.codebuddy/models.json`:
+
+```bash
+# Keep the WorkBuddy client running (its local model gateway must be online).
+# 1. Select Kimi-K3.2-Flash as the chat model in the WorkBuddy chat window.
+# 2. Import the two external seats from ~/.codebuddy/models.json:
+python scripts/panel.py --setup-seat model-a --from-codebuddy deepseek-v4.1-flash-1214
+python scripts/panel.py --setup-seat model-b --from-codebuddy Hy4-Flash
+python scripts/panel.py --list   # exit code 0 = all three seats ready
+```
+
+This gives you a **Kimi + DeepSeek + Hy4** three-model jury consuming only WorkBuddy official model/session quotas. IDs are case-sensitive and must match `~/.codebuddy/models.json` (alternatives on the gateway may include `GLM-5.3-Flash` or `qwen3.8-flash`). To avoid writing a gateway token snapshot into `~/.auto-review-v2/config.json` when invoking `panel.py` directly, use `--config-file examples/config-workbuddy-official.example.json` (`provider: "codebuddy-models"` reads `models.json` dynamically on every run). Full notes are in [auto-review-v2/references/configuration.md](auto-review-v2/references/configuration.md).
+
+### Configure third-party OpenAI-compatible API keys (optional)
+
 ```bash
 cd ~/.workbuddy/skills/auto-review-v2
 

@@ -1,0 +1,23 @@
+{
+  "seats": [
+    {
+      "seat": "self",
+      "kind": "in-session"
+    },
+    {
+      "seat": "model-a",
+      "provider": "codebuddy-models",
+      "model": "deepseek-v4.1-flash-1214",
+      "max_tokens": "max"
+    },
+    {
+      "seat": "model-b",
+      "provider": "codebuddy-models",
+      "model": "Hy4-Flash",
+      "max_tokens": "max"
+    }
+  ],
+  "max_concurrency": 6,
+  "timeout_sec": 180,
+  "task_deadline_sec": 360
+}

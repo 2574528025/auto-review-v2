@@ -111,7 +111,29 @@ flowchart TD
 | `model-a` | 外部 API | 第 1 个外部模型 | `base_url`、模型 ID、API Key |
 | `model-b` | 外部 API | 第 2 个外部模型（建议不同厂商/系列） | 同上 |
 
-### 1. 一行命令写入用户级配置（推荐，配置不落在技能目录里）
+### 0. 推荐方案：0 外接第三方 API，仅靠 WorkBuddy 官方模型三模联审（已实测）
+
+如果你不想自己去外部厂商申请 API Key，最省心的配置是：
+
+| 席位 | 推荐模型 | 怎么实现 |
+|---|---|---|
+| `self`（自审席） | **Kimi-K3.2-Flash**（`kimi-k3.2-flash`） | **对话窗口主模型选 `Kimi-K3.2-Flash`**，由会话主模型亲自承担自审，走会话额度 |
+| `model-a`（外审席 1） | **DeepSeek-V4.1-Flash**（`deepseek-v4.1-flash-1214`） | WorkBuddy 官方已接入模型，一键从本机 `models.json` 导入 |
+| `model-b`（外审席 2） | **混元 Hy4-Flash**（`Hy4-Flash`） | WorkBuddy 官方已接入模型，一键从本机 `models.json` 导入 |
+
+保持 WorkBuddy 客户端在线（本地模型网关随客户端运行），在技能目录下执行以下命令即可：
+
+```bash
+python scripts/panel.py --setup-seat model-a --from-codebuddy deepseek-v4.1-flash-1214
+python scripts/panel.py --setup-seat model-b --from-codebuddy Hy4-Flash
+python scripts/panel.py --list   # 退出码 0 即三席全部可用
+```
+
+这样三席正好是 **Kimi + DeepSeek + Hy4 三个不同模型家族**，全程 **0 外部 API Key、0 外部厂商对接**，只消耗 WorkBuddy 官方模型/会话额度；配置写入用户目录 `~/.auto-review-v2/config.json`（自动打码、不进技能包），常规模式、复审投票和超大型项目 A-分片都会自动沿用。
+
+> 小贴士：`--from-codebuddy` 后面的 ID 必须与 `~/.codebuddy/models.json` 里的 `id` 完全一致（如 DeepSeek 带日期后缀 `deepseek-v4.1-flash-1214`）；也可换成 `GLM-5.3-Flash`、`qwen3.8-flash` 等本机已接入的其他官方模型。若日后报 401，重跑这两条导入命令刷新网关令牌即可。更多细节（含不落盘 Key 的 `--config-file` 免密配置示例 [examples/config-workbuddy-official.example.json](examples/config-workbuddy-official.example.json)）见 [auto-review-v2/references/configuration.md](auto-review-v2/references/configuration.md)。
+
+### 1. 接入外部自购 API Key（可选替代方案，写入用户目录而非技能包）
 
 在 `~/.workbuddy/skills/auto-review-v2/`（或仓库内的技能目录）下执行：
 

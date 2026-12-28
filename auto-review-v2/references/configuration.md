@@ -10,6 +10,66 @@
 
 > 为什么 B/C 建议选不同模型？三个席位若调同一个模型，观点高度同源，交叉审查价值会明显下降。
 
+## 推荐方案：0 外接第三方 API，仅靠 WorkBuddy 官方模型实现三模联审
+
+不想自己去 DeepSeek、腾讯云、Moonshot 等平台注册、实名、充值和申请 API Key？可以直接复用 **WorkBuddy 官方接入的模型**，推荐搭配如下（已在真实环境跑通预检与三席调用）：
+
+| 席位 | 角色 | 推荐模型选择 | 接口与费用来源 |
+|---|---|---|---|
+| `self` | 自审席（会话内独立审查） | **Kimi-K3.2-Flash**（模型 ID `kimi-k3.2-flash`）——**对话窗口主模型也选它** | 直接由当前会话主模型承担，走 WorkBuddy 会话模型额度，**0 外接 API** |
+| `model-a` | 外审席 1 | **DeepSeek-V4.1-Flash**（官方接入 ID `deepseek-v4.1-flash-1214`） | WorkBuddy 官方已接入模型（`~/.codebuddy/models.json`），无需自购 Key |
+| `model-b` | 外审席 2 | **混元 Hy4-Flash**（官方接入 ID `Hy4-Flash`） | WorkBuddy 官方已接入模型，无需自购 Key |
+
+> 「0 外接第三方 API」的准确含义：**不需要任何外部厂商的 API Key 或外部账号**，三个模型全部来自 WorkBuddy 官方模型体系（自审走当前会话，两外席走 WorkBuddy/CodeBuddy 本地模型网关通道，仅消耗 WorkBuddy 官方模型/会话额度）。
+> 前置条件：WorkBuddy 客户端保持运行（本地模型网关随客户端在线），且本机 `~/.codebuddy/models.json` 中包含上述模型条目。
+
+### 三步配好（一次导入，常规模式与 A-分片全部自动生效）
+
+在技能目录下执行（macOS/Linux 用 `python3` 替换 `python`）：
+
+1. **先把对话窗口的主模型切换为 `Kimi-K3.2-Flash`**（这样 `self` 自审席就是 Kimi，三席正好是 Kimi + DeepSeek + Hy4 三个不同模型家族）。
+2. 一键从 `models.json` 导入两个外席的接口参数：
+   ```bash
+   python scripts/panel.py --setup-seat model-a --from-codebuddy deepseek-v4.1-flash-1214
+   python scripts/panel.py --setup-seat model-b --from-codebuddy Hy4-Flash
+   ```
+   该命令会把网关接口地址 `url` 与本地网关令牌 `apiKey` 快照保存到**用户目录** `~/.auto-review-v2/config.json`（终端输出自动打码、文件权限收紧，绝不写进技能包）。
+3. 预检验证：
+   ```bash
+   python scripts/panel.py --list
+   ```
+   退出码为 `0` 即全部就绪：`self` 显示「主模型自审（标识：kimi-k3.2-flash）」，`model-a` 和 `model-b` 均显示「可用」。之后引用技能或直接跑 `jury.py` / `shard.py` 流程，**不需要再传任何额外配置参数**。
+
+### 查看本机可用官方模型 ID（想换外席模型看这里）
+
+`--from-codebuddy` 的参数必须与 `models.json` 里的 `id` **完全一致（大小写敏感）**。用下面命令安全列出本机可用模型（只打印 ID 与名称，不输出 Key）：
+
+```bash
+python -c "import json,pathlib; [print(m['id'], '|', m.get('name','')) for m in json.loads((pathlib.Path.home()/'.codebuddy/models.json').read_text(encoding='utf-8')).get('models',[])]"
+```
+
+- 本机常见官方接入模型除了 `deepseek-v4.1-flash-1214` 和 `Hy4-Flash`，还可能有 `GLM-5.3-Flash`、`qwen3.8-flash`、`spark-x2.6` 等（以你本机列表为准）。可以把 `model-a` / `model-b` 换成其中任意两个不同厂商系列模型，只要外席彼此不同且与主模型不同即可。
+- 注意：**本地网关模型列表里不一定上架了 Kimi-K3.2-Flash**，所以不要强行 `--from-codebuddy kimi-k3.2-flash`；把 Kimi-K3.2-Flash 放在对话窗口主模型自审席，正好绕开这个限制。
+
+### 备选：免落盘明文 Key 的 `--config-file` 方式
+
+如果不希望把网关令牌快照写进 `~/.auto-review-v2/config.json`，仓库提供了一份无密钥示例 `examples/config-workbuddy-official.example.json`（使用 `"provider": "codebuddy-models"`，每次运行时动态读取 `~/.codebuddy/models.json` 里的最新地址与 Key）：
+
+```bash
+python scripts/panel.py --prompt-file review-prompt.md \
+  --config-file examples/config-workbuddy-official.example.json \
+  --self-seat self --self-file self/stage1.md --wait-self-sec 900
+```
+
+> 注意：`--config-file` 只对当前这条 `panel.py` 命令生效。跑 **A-分片**（`shard.py` 生成的 `tasks.json` 引用席位名 `model-a`/`model-b`）时，请先执行上面的 `--setup-seat` 导入，后续断点续跑才能自动找到外席接口。模式 B 的 `tasks.json` 里也可以直接给任务写 `"model": "deepseek-v4.1-flash-1214"`，命中 `models.json` 时会自动接入本地网关，无需预配。
+
+### 这套配置的三个实用避坑点
+
+- **网关令牌刷新**：导入相当于保存了当时的网关地址与令牌快照。若之后报 `HTTP 401` 或连接拒绝，先确认 WorkBuddy 客户端在线，再重跑一次上面两条 `--setup-seat ... --from-codebuddy ...` 命令刷新即可。
+- **推理模型输出预算**：DeepSeek-V4.1 与 Hy4 都是推理模型，思考（reasoning）过程也消耗输出 token。默认 `max_tokens: "max"` 会自动取模型上限并受 `max_tokens_cap`（默认 65536）封顶，无需改动。若手动设数字，常规三审建议 **≥ 32768**；分片模式单批默认 `8192`（投票批 `6144`），若某批因思考过长触发截断（`finish_reason=length`），调大 `--shard-max-tokens 16384` 或 `--batch-max-tokens` 后带 `--resume` 只补失败分片即可，不要整批重跑。
+
+---
+
 ## 方式一：命令行一次配置（推荐，写入用户目录而非技能目录）
 
 在技能目录下执行（`python` 在 macOS/Linux 上通常是 `python3`）：
