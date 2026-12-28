@@ -1,6 +1,6 @@
 ---
 name: "auto-review-v2"
-version: "1.1.0"
+version: "1.1.1"
 display_name: "自动审查v2"
 display_name_en: "Auto Review v2"
 description: "三席独立盲审、合并去重与覆盖审计、3/3 全票一致才放行修改、未放行大白话重审并交用户拍板。内置超大型项目分片并行流水线（分片断点续跑、双超时硬预算、并发限流、实时心跳进度、分批复审与防回退重审）及通用多 AI 并行模式。仅手动引用触发。"
@@ -53,12 +53,19 @@ user-invocable: true
    ```
    - **退出码 0** → 进入模式 A（或用户明确要求的模式 B）。
    - **退出码 2**（外审席未配置）→ **不要硬跑三席全流程**。向用户简短说明「外审 API 席还没配好」，让用户选择：
-     - 提供两个 OpenAI 兼容接口三要素，由你执行配置（写用户目录 `~/.auto-review-v2/config.json`，输出自动打码）：
+     - **首选推荐（0 外接第三方 API，仅用 WorkBuddy 官方已接入模型）**：若 `~/.codebuddy/models.json` 中已有官方接入模型，先建议用户在对话窗口把主模型切为 **Kimi-K3.2-Flash**（`kimi-k3.2-flash`，作 `self` 自审席、走会话额度），再执行：
+       ```bash
+       python <SKILL_DIR>/scripts/panel.py --setup-seat model-a --from-codebuddy deepseek-v4.1-flash-1214
+       python <SKILL_DIR>/scripts/panel.py --setup-seat model-b --from-codebuddy Hy4-Flash
+       python <SKILL_DIR>/scripts/panel.py --list
+       ```
+       （`--from-codebuddy` 参数必须与 `~/.codebuddy/models.json` 中的 `id` 完全一致；也可换成列表里其他不同厂商模型如 `GLM-5.3-Flash` 等，用 `python -c "import json,pathlib; [print(m['id']) for m in json.loads((pathlib.Path.home()/'.codebuddy/models.json').read_text(encoding='utf-8')).get('models',[])]"` 查询。导入后若报 401，确认客户端在线并重跑导入刷新令牌。）
+     - 提供两个外部 OpenAI 兼容接口三要素，由你执行配置（写用户目录 `~/.auto-review-v2/config.json`，输出自动打码）：
        ```bash
        python <SKILL_DIR>/scripts/panel.py --setup-seat model-a --base-url <地址> --model <模型ID> --api-key-env <环境变量名>
        python <SKILL_DIR>/scripts/panel.py --setup-seat model-b --base-url <地址> --model <模型ID> --api-key-env <环境变量名>
        ```
-       也支持 `--from-codebuddy <模型ID>` 从 CodeBuddy 的 `models.json` 一键导入，详见 `<SKILL_DIR>/references/configuration.md`。
+       详见 `<SKILL_DIR>/references/configuration.md`。
      - 临时只跑已配好的外席（如 `--models model-a,model-b`）——但席位不齐时**禁止自动改代码**，只出审查报告并注明几席结论。
      - 只想多模型并行干活、不需要三席交叉票决 → 走模式 B（通用并行）。
 

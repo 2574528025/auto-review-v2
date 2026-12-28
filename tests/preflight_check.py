@@ -66,7 +66,7 @@ with zipfile.ZipFile(ZIP) as zf:
     ok("zip 大小 <= 3MB", ZIP.stat().st_size <= 3 * 1024 * 1024, f"{ZIP.stat().st_size} bytes")
 
 # 2. YAML frontmatter 严格解析与必填字段
-m = re.match(r"^---\n(.*?)\n---\n", skill_md, re.S)
+m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n", skill_md, re.S)
 ok("SKILL.md frontmatter 存在", bool(m))
 fm = yaml.safe_load(m.group(1))
 ok("frontmatter 解析为字典", isinstance(fm, dict))
