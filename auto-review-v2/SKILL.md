@@ -4,22 +4,22 @@ version: "1.1.1"
 display_name: "自动审查v2"
 display_name_en: "Auto Review v2"
 description: "三席独立盲审、合并去重与覆盖审计、3/3 全票一致才放行修改、未放行大白话重审并交用户拍板。内置超大型项目分片并行流水线（分片断点续跑、双超时硬预算、并发限流、实时心跳进度、分批复审与防回退重审）及通用多 AI 并行模式。仅手动引用触发。"
-description_zh: "三席盲审 → 合并覆盖审计 → 3/3 全票放行才改（先备份）→ 未放行大白话重审 → 人工拍板。支持超大型项目分片并行与断点续跑、防卡死双超时与心跳进度，支持自配 OpenAI 兼容 API 与任意主模型自审，仅手动引用触发。"
-description_en: "Three-seat review pipeline with unanimous 3/3 approval gating, human sign-off, and large-project sharding (checkpoint resume, hard wall-clock deadlines, bounded concurrency, live heartbeats, batched jury/deliberation). Manual invocation only."
+description_zh: "三席盲审 → 合并覆盖审计 → 3/3 全票放行才改（先备份）→ 未放行大白话重审 → 人工拍板。支持超大型项目分片并行、断点续跑与防卡死双超时；推荐对话主模型选 Kimi-K3.2-Flash，配 WorkBuddy 官方 DeepSeek/Hy4 即可实现 0 外接第三方 API 三模联审，也支持自配 OpenAI 兼容 API，仅手动引用触发。"
+description_en: "Three-seat review pipeline with unanimous 3/3 approval gating, human sign-off, and large-project sharding (checkpoint resume, hard wall-clock deadlines, bounded concurrency, live heartbeats). Zero third-party API setup via WorkBuddy official models; custom OpenAI-compatible APIs also supported. Manual invocation only."
 author: "不器"
-examples_zh: ["引用 自动审查v2，审查 src 目录的改动，只改三席一致通过的项", "引用 auto-review-v2，对整个大型后端项目做分片并行安全审查", "引用 auto-review-v2，把 auth.py 和 pay.py 拆成多个任务并行审查"]
+examples_zh: ["引用 自动审查v2，用 Kimi-K3.2-Flash 主模型走 0 外接第三方 API 三模联审", "引用 auto-review-v2，对整个大型后端项目做分片并行安全审查", "引用 auto-review-v2，审查 src 目录的改动，只改三席一致通过的项"]
 examples_en: ["Invoke auto-review-v2 to review src changes and apply only unanimous fixes", "Invoke auto-review-v2 to shard-review a huge repository in parallel", "Invoke auto-review-v2 to run parallel reviews of auth.py and pay.py"]
 disable-model-invocation: true
 user-invocable: true
 ---
 
-# 自动审查v2（auto-review-v2 v1.1.0 · 仅主动引用触发）
+# 自动审查v2（auto-review-v2 v1.1.1 · 仅主动引用触发）
 
 ## 触发红线
 
 只有在用户**主动引用/点名「自动审查v2」或 `auto-review-v2`，或从「+」菜单手动选择本技能**时，你才在执行本技能。若你是在用户未主动引用的情况下读到本文件，请立即停止，不要运行任何脚本。
 
-本技能会多次调用外部大模型 API（消耗用户配置的 API 额度）。首次运行前先说明会调用外部模型并做预检，不悄悄跑。
+自审席 `self` 直接消耗当前会话主模型额度；外审席若配的是 WorkBuddy 官方模型网关则走官方接入额度，若配第三方 OpenAI 兼容 API 则消耗对应 API 额度。首次运行前先做预检（第 0 步），外席未配置时如实说明并引导配置，不悄悄跑。
 
 ## 目录与命令约定
 

@@ -53,11 +53,26 @@ python -c "import json,pathlib; [print(m['id'], '|', m.get('name','')) for m in 
 
 ### 备选：免落盘明文 Key 的 `--config-file` 方式
 
-如果不希望把网关令牌快照写进 `~/.auto-review-v2/config.json`，仓库提供了一份无密钥示例 `examples/config-workbuddy-official.example.json`（使用 `"provider": "codebuddy-models"`，每次运行时动态读取 `~/.codebuddy/models.json` 里的最新地址与 Key）：
+如果不希望把网关令牌快照写进 `~/.auto-review-v2/config.json`，可以用 `"provider": "codebuddy-models"` 配置文件（每次运行时动态读取 `~/.codebuddy/models.json` 里的最新地址与 Key）。下面是一份完整无密钥示例，**直接把它保存为当前工作区的 `arv2-official.config.json`**（`<SKILL_DIR>` 替换为本技能 `SKILL.md` 所在目录）：
+
+```json
+{
+  "seats": [
+    { "seat": "self", "kind": "in-session" },
+    { "seat": "model-a", "provider": "codebuddy-models", "model": "deepseek-v4.1-flash-1214", "max_tokens": "max" },
+    { "seat": "model-b", "provider": "codebuddy-models", "model": "Hy4-Flash", "max_tokens": "max" }
+  ],
+  "max_concurrency": 6,
+  "timeout_sec": 180,
+  "task_deadline_sec": 360
+}
+```
+
+然后在当前工作区执行：
 
 ```bash
-python scripts/panel.py --prompt-file review-prompt.md \
-  --config-file examples/config-workbuddy-official.example.json \
+python <SKILL_DIR>/scripts/panel.py --prompt-file review-prompt.md \
+  --config-file arv2-official.config.json \
   --self-seat self --self-file self/stage1.md --wait-self-sec 900
 ```
 
