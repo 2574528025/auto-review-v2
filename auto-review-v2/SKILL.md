@@ -1,10 +1,10 @@
 ---
 name: "auto-review-v2"
-version: "1.1.1"
+version: "1.1.2"
 display_name: "自动审查v2"
 display_name_en: "Auto Review v2"
 description: "三席独立盲审、合并去重与覆盖审计、3/3 全票一致才放行修改、未放行大白话重审并交用户拍板。内置超大型项目分片并行流水线（分片断点续跑、双超时硬预算、并发限流、实时心跳进度、分批复审与防回退重审）及通用多 AI 并行模式。仅手动引用触发。"
-description_zh: "三席盲审 → 合并覆盖审计 → 3/3 全票放行才改（先备份）→ 未放行大白话重审 → 人工拍板。支持超大型项目分片并行、断点续跑与防卡死双超时；推荐对话主模型选 Kimi-K3.2-Flash，配 WorkBuddy 官方 DeepSeek/Hy4 即可实现 0 外接第三方 API 三模联审，也支持自配 OpenAI 兼容 API，仅手动引用触发。"
+description_zh: "【主模型与三模怎么选】①主模型（自审席 self）：推荐在对话窗口切到 Kimi-K3.2-Flash；②外审席 model-a / model-b：推荐用 WorkBuddy 官方已接入的 DeepSeek-V4.1-Flash 和 Hy4-Flash。这样组成「K3.2 Flash + DeepSeek + Hy4」三模联审，全部走 WorkBuddy 官方模型，0 外接第三方 API、不用自备外网 Key。也可换任意主模型 + 自配两个不同厂商 OpenAI 兼容 API 外席（三席模型须各不相同）。核心流程：三席盲审 → 合并覆盖审计 → 3/3 全票放行才改（先备份）→ 未放行大白话重审 → 人工拍板。支持超大项目分片并行、断点续跑与防卡死双超时，仅手动引用触发。"
 description_en: "Three-seat review pipeline with unanimous 3/3 approval gating, human sign-off, and large-project sharding (checkpoint resume, hard wall-clock deadlines, bounded concurrency, live heartbeats). Zero third-party API setup via WorkBuddy official models; custom OpenAI-compatible APIs also supported. Manual invocation only."
 author: "不器"
 examples_zh: ["引用 自动审查v2，用 Kimi-K3.2-Flash 主模型走 0 外接第三方 API 三模联审", "引用 auto-review-v2，对整个大型后端项目做分片并行安全审查", "引用 auto-review-v2，审查 src 目录的改动，只改三席一致通过的项"]
@@ -13,7 +13,20 @@ disable-model-invocation: true
 user-invocable: true
 ---
 
-# 自动审查v2（auto-review-v2 v1.1.1 · 仅主动引用触发）
+# 自动审查v2（auto-review-v2 v1.1.2 · 仅主动引用触发）
+
+## 主模型与三模选择说明（先看这一段配模型）
+
+本技能的三模联审由三个不同席位组成：**自审席 `self`（当前对话主模型）+ 外审席 `model-a` + 外审席 `model-b`**。三席模型尽量各不相同，交叉审查才有意义（防同模型盲区一致漏判）。有两种常用选法：
+
+- **方案 A（推荐 · 0 外接第三方 API，全走 WorkBuddy 官方模型）**
+  - **主模型 `self`**：在 WorkBuddy 对话窗口把主模型切到 **Kimi-K3.2-Flash**（`kimi-k3.2-flash`），直接走会话额度，不占本地网关模型列表。
+  - **外席 `model-a`**：WorkBuddy 官方已接入的 **DeepSeek-V4.1-Flash**（`deepseek-v4.1-flash-1214`）。
+  - **外席 `model-b`**：WorkBuddy 官方已接入的 **Hy4-Flash**（`Hy4-Flash`）。
+  - 三席组合 = **Kimi-K3.2-Flash + DeepSeek-V4.1-Flash + Hy4-Flash**，无需任何第三方 API Key。一键导入命令见第 0 步，详细说明见 `references/configuration.md`。
+- **方案 B（灵活 · 任意主模型 + 自配外席 API）**
+  - **主模型 `self`**：不限模型（用什么主模型就用什么自审，结果如实记录真实模型 ID）。
+  - **外席 `model-a` / `model-b`**：自配任意两个 OpenAI 兼容接口（要求彼此不同、且尽量与主模型不同系列），支持 `--setup-seat`、环境变量或 `models.json` 导入。完整配法见 `references/configuration.md`。
 
 ## 触发红线
 
